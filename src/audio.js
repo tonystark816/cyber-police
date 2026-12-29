@@ -47,6 +47,15 @@ export class Sound {
     this.wind = noise(this.amb, 410)
     this.tire = noise(this.fx, 1120, 'bandpass', 9)
     this.bang = noise(this.fx, 195)
+    this.storm = noise(this.amb, 132, 'lowpass', 1.4)
+    this.rotor = noise(this.amb, 240)
+    this.radio = ctx.createStereoPanner()
+    this.radio.connect(this.fx)
+    this.warn = gain(this.radio)
+    this.siren = ctx.createOscillator()
+    this.siren.type = 'triangle'
+    this.siren.connect(this.warn)
+    this.siren.start()
     this.engine = gain(this.fx)
     this.motors = [0.5, 1, 2, 3, 4].map((k, i) => {
       const o = ctx.createOscillator(),
@@ -74,6 +83,13 @@ export class Sound {
     o.start()
     o.stop(t + duration)
   }
+  thunder() {
+    if (!this.ctx) return
+    const t = this.ctx.currentTime
+    this.storm.cancelScheduledValues(t)
+    this.storm.setTargetAtTime(1.4, t, 0.05)
+    this.storm.setTargetAtTime(0, t + 0.22, 0.56)
+  }
   update(p, active, rain, nearby) {
     if (!this.ctx) return
     const t = this.ctx.currentTime,
@@ -86,6 +102,11 @@ export class Sound {
     set(this.rain, rain * 0.205)
     set(this.pan.pan, nearby?.pan || 0, 0.11)
     set(this.passing, active && nearby?.level ? nearby.level : 0)
+    const a = p.patrol
+    set(this.siren.frequency, 780 + 246 * Math.sin(t * 5.2), 0.026)
+    set(this.radio.pan, a?.pan || 0)
+    set(this.warn.gain, active && a?.level ? 0.104 * clamp(1 - a.nearest / 120, 0, 1) : 0)
+    set(this.rotor, active && a?.air ? 0.36 + 0.21 * Math.sin(t * 58) : 0, 0.012)
     set(this.wind, 0.069 + (active ? speed * 0.006 : 0))
     set(
       this.tire,

@@ -1,6 +1,8 @@
+import { phaseAt, lightIndex } from './junction.js'
 import * as T from 'three'
 import { Batch, planeMap, tint, rnd, halos, SIZE as S } from './common.js'
 import { shops, windows, signs } from './textures.js'
+import { cityGate } from './network.js'
 import posters from './ads.png'
 const colors = [0x24cfff, 0xff1968, 0x726dff, 0xff583b, 0x18ffdb, 0xe84cff, 0xffb452]
 const pi = Math.PI
@@ -11,7 +13,9 @@ export async function buildCity(scene) {
   const ad = planeMap(map),
     ticker = planeMap(signs()),
     store = planeMap(shops())
-  const phase = { value: 0 }
+  const phase = { value: 0 },
+    day = { value: 0 },
+    sun = { value: new T.Vector3() }
   ad.onBeforeCompile = (s) => {
     s.uniforms.clock = phase
     s.fragmentShader =
@@ -26,22 +30,30 @@ export async function buildCity(scene) {
     diffuseColor.rgb*=.96+.1*sin(clock*3.0+screen.x*10.)+.24*step(.97,scan);`,
       )
   }
-  const lamps = [new Batch(), new Batch()]
-  const frame = new T.MeshBasicMaterial({ vertexColors: true, side: T.DoubleSide })
+  const lamps = Array.from({ length: 5 }, () => new Batch())
+  const frame = new T.MeshBasicMaterial({ vertexColors: true, side: T.FrontSide })
   const glass = [0, 1, 2, 3].map((i) => {
     const m = planeMap(windows(i))
     m.onBeforeCompile = (s) => {
+      s.uniforms.daylight = day
+      s.uniforms.sunDir = sun
       s.vertexShader =
         'varying vec3 wp;\n' +
         s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nwp=position;')
       s.fragmentShader =
-        'varying vec3 wp;\n' +
+        'uniform float daylight;uniform vec3 sunDir; varying vec3 wp;\n' +
         s.fragmentShader.replace(
           '#include <color_fragment>',
           `
     #include <color_fragment>
     vec3 ray=normalize(wp-cameraPosition);
     float f=pow(abs(sin(atan(ray.z,ray.x)*9.+ray.y*1.7)),10.);
+    vec3 surface=normalize(cross(dFdx(wp),dFdy(wp)));
+    float lit=max(dot(sunDir,surface),0.);
+    float light=daylight*(.15+.8*lit)*smoothstep(-10.,115.,wp.y);
+    vec3 reflection=reflect(ray,surface);
+    float shine=pow(max(0.,dot(reflection,sunDir)),85.);
+    diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.025,.083,.17)+vec3(.2,.32,.54)*light+diffuseColor.rgb*.51+shine*vec3(1.5,1.,.56),daylight);
     diffuseColor.rgb+=vec3(.023,.05,.097)*f*max(.16,1.-ray.y);
    `,
         )
@@ -66,7 +78,7 @@ export async function buildCity(scene) {
         art = new Batch()
       const windows = glass.map(() => new Batch())
       const near = Math.abs(X) < 150 && Math.abs(Z) < 150
-      const zone = ix <= -2 ? 1 : iz < -1 ? 2 : ix > 1 ? 3 : 0
+      const zone = X < -196 ? 1 : Z < -174 ? 2 : X > 156 ? 3 : 0
       b.box(X, 0.05, Z, 78, 0.22, 78, 0x41455d)
       b.box(X, 0.18, Z, 77.6, 0.08, 77.6, 0x222439)
       const boost = near ? 1 : 0.72
@@ -75,12 +87,20 @@ export async function buildCity(scene) {
           const x = X + 17 * u,
             z = Z + 17 * v,
             style = Math.floor(rd() * 4)
-          const color = colors[Math.floor(rd() * colors.length)],
+          const tones = [
+            colors,
+            [0x30f1c6, 0xfaad6d, 0x68cefe, 0xdceee2],
+            [0xf4d79b, 0x6cdcff, 0x85a8ff, 0xffffff],
+            [0xff2758, 0x8464ff, 0xff58ca, 0xff9231],
+          ][zone]
+          const color = tones[Math.floor(rd() * tones.length)],
             lit = tint(color, 2.5 * boost),
             soft = tint(color, 0.6)
           let h = 25 + Math.pow(rd(), 1.9) * 112
           if (rd() < 0.2) h += 56
           if (!near) h += rd() * 45
+          if (zone === 1) h = 30 + h * 0.255
+          if (zone === 2) h *= 1.32
           let w = 24 + rd() * 9,
             d = 24 + rd() * 9
           const fac = windows[style],
@@ -111,6 +131,11 @@ export async function buildCity(scene) {
             if (style === 1)
               for (let j = 9; j < step - 3; j += 10)
                 f.box(x, py - step / 2 + j, z, w + 0.5, 0.2, d + 0.5, soft)
+            if (zone === 1)
+              for (let floor = 4; floor < step; floor += 4.1) {
+                f.box(x, py - step / 2 + floor, z, w + 0.95, 0.34, d + 0.95, 0x9c958d)
+                f.box(x, py - step / 2 + floor + 0.4, z, w + 0.84, 0.49, d + 0.84, 0x394253)
+              }
             w *= 0.84
             d *= 0.84
           }
@@ -166,7 +191,7 @@ export async function buildCity(scene) {
             }
             // Cantilevered portrait screens and blade signs project into the street.
             const featured = side && ix === -1 && u === 1 && iz === 0
-            if (featured || rd() < 0.57) {
+            if (featured || rd() < [0.57, 0.18, 0.31, 0.94][zone]) {
               const a = featured ? (v === 1 ? 1 : 0) : Math.floor(rd() * 4),
                 col = [0xff0369, 0x00cfff, 0xff4f19, 0x8846ff][a]
               const H = featured ? 23 : 13 + rd() * 17,
@@ -194,6 +219,35 @@ export async function buildCity(scene) {
                 1 - idx / 16,
               ])
             }
+            if (zone === 1) {
+              block(4, 20.1, 0.52, 2.4, 0.59, 1.25, 0x576573)
+              block(4, 20.1, 2.82, 0.36, 4.85, 0.32, 0x503b39)
+              const tree = new T.Vector3(x + nx * 20.1 + ax * 4, 4.6, z + nz * 20.1 + az * 4)
+              const seed = rnd((tree.x * 114 + tree.z * 503) | 0)
+              for (let k = 0; k < 5; k++) {
+                const X = tree.x + seed() * 2.2 - 1.1,
+                  Z = tree.z + seed() * 2.2 - 1.1,
+                  Y = tree.y + seed() * 2
+                const radius = 1 + seed() * 1.16
+                for (let j = 0; j < 6; j++) {
+                  const point = (a) => [X + radius * Math.cos(a), Y, Z + radius * Math.sin(a)]
+                  const lo = [X, Y - radius * 0.69, Z],
+                    hi = [X, Y + radius, Z]
+                  const left = point((j * pi) / 3),
+                    right = point(((j + 1) * pi) / 3)
+                  b.face(left, hi, right, lo, tint(0x318465, 0.46 + seed() * 0.88))
+                }
+              }
+            }
+            if (zone === 2) {
+              for (let l of [-14, -11, 11, 14]) block(l, 17.92, 3, 0.56, 5.73, 0.54, 0x958978)
+              block(0, 18, 5.1, 32, 0.46, 2, 0x706455)
+              block(0, 19.02, 5.1, 32, 0.054, 0.049, tint(0xffc556, 3))
+            }
+            if (zone === 3)
+              for (let j = 0; j < 3; j++) {
+                block(1.13, 18.56, 5.4 + j * 0.3, 21 - j * 4, 0.11, 2.91, lit)
+              }
             // Pavement joints, curb reflectors, bench, bollards, power cabinets, street lamps.
             for (let j = -16; j < 17; j += 4) {
               block(j, 19.5, 0.225, 0.025, 0.01, 4.9, 0x101628)
@@ -216,7 +270,7 @@ export async function buildCity(scene) {
               block(16, 25.3, 6.9, 0.19, 0.18, 8, 0x617195)
               block(16, 28.6, 6.2, 0.58, 1.53, 0.45, 0x0a1220)
               for (let j = 0; j < 3; j++) {
-                for (let ph = 0; ph < 2; ph++)
+                for (let ph = 0; ph < lamps.length; ph++)
                   lamps[ph].box(
                     x + ax * 16 + nx * 28.6,
                     6.66 - j * 0.46,
@@ -224,13 +278,16 @@ export async function buildCity(scene) {
                     side ? 0.31 : 0.61,
                     0.3,
                     side ? 0.61 : 0.31,
-                    j === (side === ph ? 2 : 0) ? tint(j === 2 ? 0x37ffaa : 0xff2211, 5) : 0x292333,
+                    j === lightIndex(ph, 1 - side)
+                      ? tint([0xff2211, 0xffac1b, 0x37ffaa][j], 5)
+                      : 0x292333,
                   )
               }
             }
           }
         }
-      b.build(detail, frame)
+      const trim = b.build(detail, frame)
+      trim.userData.street = true
       f.build(shell, frame)
       retail.build(detail, store)
       art.build(detail, ad)
@@ -261,7 +318,8 @@ export async function buildCity(scene) {
       y = 46 + rand() * 218,
       x = Math.sin(a) * r,
       z = Math.cos(a) * r
-    distant.panel(x, y / 2, z, 32 + rand() * 40, y, a + pi, tint(0x9ec5ff, 0.65), [0, 0, 1, y / 60])
+    if (Math.abs(x) < 430)
+      distant.panel(x, y / 2, z, 32 + rand() * 40, y, a + pi, tint(0x9ec5ff, 0.65), [0, 0, 1, y / 60])
   }
   distant.build(scene, glass[3])
   cube.build(scene, frame)
@@ -271,18 +329,24 @@ export async function buildCity(scene) {
     for (let j = -440; j < 440; j += 4) {
       const c = Math.abs(j % 8) ? 0x465678 : 0xff6428
       rim.box(j, 0.62, 429 * s, 4, 1.25, 0.6, c)
-      rim.box(429 * s, 0.62, j, 0.6, 1.25, 4, c)
+      if (!cityGate(s, j)) rim.box(429 * s, 0.62, j, 0.6, 1.25, 4, c)
     }
   rim.build(scene, frame)
   const signals = lamps.map((l) => l.build(scene, frame))
-  return (p, time, range) => {
-    signals[0].visible = Math.floor(time / 9) % 2 === 0
-    signals[1].visible = !signals[0].visible
+  return (p, time, range, solar) => {
+    if (solar) {
+      day.value = solar.day
+      sun.value.copy(solar.sun)
+      frame.color.setRGB(1 + solar.day * 1.2, 1 + solar.day * 1.1, 1 + solar.day * 0.96)
+    }
+    const phaseId = phaseAt(time)
+    for (let i = 0; i < signals.length; i++) signals[i].visible = i === phaseId
     phase.value = time
     for (const q of sectors) {
-      const d = Math.hypot(p.x - q.X, p.z - q.Z)
-      q.detail.visible = d < range
-      q.shell.visible = d < range * 2.06
+      const d = (p.x - q.X) ** 2 + (p.z - q.Z) ** 2
+      q.detail.visible = d < range * range
+      if (q.detail.visible) q.detail.children[0].layers.set(d < 134 * 134 ? 0 : 1)
+      q.shell.visible = d < (range * 2.06) ** 2
     }
   }
 }

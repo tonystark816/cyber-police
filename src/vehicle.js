@@ -1,3 +1,4 @@
+import { coachwork } from './coachwork.js'
 import * as T from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
@@ -378,7 +379,7 @@ export function buildCar(scene, paint = 0xffac16) {
     g.fillStyle = 'white'
     g.font = 'bold 91px Arial'
     g.textAlign = 'center'
-    g.fillText('NR•2099', 256, 111)
+    g.fillText('CP•KBL', 256, 111)
   })
   mount(
     body,
@@ -391,6 +392,8 @@ export function buildCar(scene, paint = 0xffac16) {
   for (let i of [-1, 1])
     box(body, alloy, i * 0.036, 0.588, 2.314, 0.022, 0.099, 0.027).rotation.z = -0.59
   bake(body)
+  const centerOffset = new V()
+  const rotor = light(0xff4010, 0)
   const wheels = []
   for (let s of [-1, 1])
     for (let z of [-1.43, 1.43]) {
@@ -422,9 +425,14 @@ export function buildCar(scene, paint = 0xffac16) {
         line(wh, j % 2 ? carbon : alloy, [spoke(angle, 0.047), spoke(angle + 0.21, 0.291)], 0.021)
         line(wh, carbon, [spoke(angle, 0.085), spoke(angle - 0.054, 0.292)], 0.016)
       }
+      const disc = mount(pivot, new T.RingGeometry(0.127, 0.222, 40), rotor, 0.167 * s, 0, 0)
+      disc.rotation.y = (s * Math.PI) / 2
       bake(wh)
+      wh.children.forEach((m) => {
+        if (m.material !== black && m.material !== carbon) m.layers.set(1)
+      })
       box(pivot, stripe, s * 0.166, 0.044, 0.161, 0.04, 0.182, 0.072)
-      wheels.push({ pivot, wh, z })
+      wheels.push({ pivot, wh, z, side: s, disc })
     }
   const rear = halos(
     [
@@ -440,25 +448,82 @@ export function buildCar(scene, paint = 0xffac16) {
     ],
     group,
   )
+  const choose = coachwork(group, body, wheels, front, rear, {
+    box,
+    line,
+    loft,
+    mount,
+    bake,
+    enamel,
+    glass,
+    carbon,
+    alloy,
+    black,
+    red,
+    led,
+    stripe,
+  })
+  const blink = [-1, 1].map((side) => [
+    box(group, stripe, 0.95 * side, 0.645, 2.241, 0.125, 0.04, 0.08),
+    box(group, stripe, 0.93 * side, 0.603, -2.159, 0.135, 0.05, 0.08),
+  ])
   return {
+    choose,
     group,
     enamel,
     update(p, dt, t) {
-      group.position.copy(p.pos)
-      group.rotation.y = p.yaw
-      body.rotation.x = damp(body.rotation.x, p.braking ? -0.023 : p.throttle ? 0.012 : 0, 7, dt)
-      body.rotation.z = damp(
-        body.rotation.z,
-        -p.steer * Math.min(1, Math.abs(p.speed) * 0.055) * 0.044,
-        7,
-        dt,
+      if (p.doorTime > 0) p.doorTime = Math.max(0, p.doorTime - dt * 1.55)
+      choose.animate(p)
+      blink.forEach((pair, i) =>
+        pair.forEach((b, j) => {
+          b.visible = !!p.signal && p.signal === (i ? -1 : 1) && Math.sin(10 * t) > 0
+          if (b.visible)
+            b.position.set(
+              (i ? 1 : -1) * (p.model === 2 ? 0.211 : 0.946),
+              p.model === 1 ? 0.898 : p.model === 2 ? 0.975 : 0.659,
+              (j ? -1 : 1) * (p.model === 2 ? 1.079 : p.model === 1 ? 2.303 : 2.242),
+            )
+        }),
       )
+      group.position.copy(p.pos)
+      group.rotation.set(
+        p.air ? p.airPitch : Math.atan(p.grade || 0),
+        p.yaw,
+        p.model === 2 ? p.lean || 0 : p.ride?.bank || 0,
+        'YXZ',
+      )
+      if (p.tumble) {
+        group.quaternion.copy(p.tumble.q)
+        group.position.add(centerOffset.set(0, -p.tumble.center, 0).applyQuaternion(group.quaternion))
+        group.position.y += p.tumble.center
+      }
+      if (p.ride) {
+        body.rotation.x = p.ride.pitch
+        body.rotation.z = p.ride.roll
+      } else {
+        body.rotation.x = damp(body.rotation.x, p.braking ? -0.023 : p.throttle ? 0.012 : 0, 7, dt)
+        body.rotation.z = damp(
+          body.rotation.z,
+          -p.steer * Math.min(1, Math.abs(p.speed) * 0.055) * 0.044,
+          7,
+          dt,
+        )
+      }
       body.position.y =
-        0.0021 * Math.sin(t * 35) + Math.sin(t * 12) * Math.min(0.008, Math.abs(p.speed) * 0.00023)
-      for (let { pivot, wh, z } of wheels) {
-        wh.rotation.x -= (p.speed * dt) / 0.38
+        (p.ride?.heave || 0) -
+        (p.landing || 0) +
+        0.0021 * Math.sin(t * 35) +
+        Math.sin(t * 12) * Math.min(0.004, Math.abs(p.speed) * 0.00012)
+      for (let i = 0; i < wheels.length; i++) {
+        const { pivot, wh, z, disc } = wheels[i]
+        disc.visible = (p.brakeHeat || 0) > 0.31
+        pivot.position.y = 0.381 * pivot.scale.y + (p.ride?.contacts[i].offset || 0)
+        wh.rotation.x -= (p.speed * dt) / (0.38 * pivot.scale.y)
         if (z < 0) pivot.rotation.y = p.steer * 0.43
       }
+      const heat = Math.max(0, ((p.brakeHeat || 0) - 0.31) / 0.69)
+      rotor.color.setRGB(0.16 + heat * 3.8, 0.17 + heat * heat * 0.78, 0.17 * (1 - heat))
+      enamel.roughness = 0.225 + 0.49 * (p.damage || 0)
       red.color.copy(tint(0xff0216, p.braking ? 7 : 2.16))
       rear.scale.y = p.braking ? 1.025 : 1
       front.visible = p.lights

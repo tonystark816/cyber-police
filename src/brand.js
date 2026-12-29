@@ -1,4 +1,9 @@
 const letters = {
+  C: 'M12 0H70V18H23V62H70V80H0V12Z',
+  Y: 'M0 0H25L35 25L46 0H70L46 46V80H24V46Z',
+  B: 'M0 0H59L70 11V33L63 40L70 47V69L59 80H0ZM22 17V32H47V17ZM22 48V63H47V48Z',
+  P: 'M0 0H70V42L58 54H22V80H0ZM22 17V36H47V17Z',
+  L: 'M0 0H23V62H70V80H0Z',
   N: 'M0 80V0H22L48 43V0H70V80H49L22 37V80Z',
   E: 'M0 0H70V17H22V31H63V47H22V62H70V80H0Z',
   O: 'M12 0H70V68L58 80H0V12ZM23 18V62H47V18Z',
@@ -22,10 +27,10 @@ function word(text, x, y, sx = 1, sy = 1) {
     '</g>'
   )
 }
-export const brand = `<svg role="img" aria-label="Neon Reign 2099" viewBox="0 0 392 223" fill="currentColor">
-<g transform="translate(53 2) skewX(-13)">${word('NEON', 0, 0, 1.109)}${word('REIGN', 0, 86)}
-<g fill="var(--yellow)">${word('2O99', 153, 176, 0.6, 0.52)}
-<path d="M0 177H146V184H0ZM0 188H143V195H0ZM0 199H143V206H0ZM0 210H143V217H0Z"/>
+export const brand = `<svg role="img" aria-label="Cyber Police" viewBox="0 0 392 223" fill="currentColor">
+<g transform="translate(53 2) skewX(-13)">${word('CYBER', 0, 0, 0.887)}${word('POLICE', 0, 86, 0.816)}
+<g fill="var(--yellow)">
+<path d="M0 177H335V184H0ZM0 188H335V195H0ZM0 199H335V206H0ZM0 210H335V217H0Z"/>
 </g></g></svg>`
 const icons = {
   race: 'M5 21V3c5-4 9 5 16 0v11c-6 5-11-5-16 0M6 7l4 1V4m0 4v4m0-4 5 2v4m0-4V6m0 4h5',

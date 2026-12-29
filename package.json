@@ -1,12 +1,13 @@
 {
   "name": "neon-reign-2099",
-  "version": "1.0.0",
+  "version": "2.4.0",
   "type": "module",
   "private": true,
   "scripts": {
     "dev": "vite",
     "build": "vite build && node tools/offline.js",
     "preview": "vite preview",
+    "test:browser": "node tools/browser-check.mjs",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
@@ -15,5 +16,8 @@
     "@fontsource/chakra-petch": "5.2.6",
     "three": "0.180.0"
   },
-  "devDependencies": { "vite": "7.2.4" }
+  "devDependencies": {
+    "playwright-core": "1.66.1",
+    "vite": "7.2.4"
+  }
 }

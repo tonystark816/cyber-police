@@ -1,7 +1,10 @@
+import { field, compete } from './gridrace.js'
 import * as T from 'three'
+import { ground, streetPath, ridge } from './network.js'
 import { buildCar } from './vehicle.js'
 import { V, grid, clamp, tint, Batch, bitmap, halos } from './common.js'
 import { nearestStreet, start } from './physics.js'
+const sample = (i) => [ridge[i].x, ridge[i].z]
 export const events = [
   {
     name: 'Midnight Run',
@@ -58,6 +61,109 @@ export const events = [
       [-312, 208],
     ],
   },
+  {
+    name: 'Skyline Express',
+    type: 'Checkpoint sprint',
+    desc: 'Cross Azure Bay, turn south at the airport and dive through the tunnel.',
+    reward: 5600,
+    par: 78,
+    start: [316, 3.4, -Math.PI / 2],
+    points: [
+      [416, 0],
+      [573, 0],
+      [728, 0],
+      [1040, 0],
+      [1040, 312],
+      [884, 312],
+      [728, 312],
+      [573, 312],
+      [416, 312],
+    ],
+  },
+  {
+    name: 'High Road',
+    type: 'Hill climb',
+    desc: 'Thread the switchbacks of Summit Pass and descend through Hikari Villas.',
+    reward: 7300,
+    par: 106,
+    start: [-416, -315.4, Math.PI / 2],
+    points: [...Array.from({ length: 40 }, (_, i) => sample(5 * (i + 1))), [-352, 312]],
+  },
+  {
+    name: 'Redline',
+    type: 'Police pursuit',
+    pursuit: true,
+    desc: 'Outrun the patrol to Port Sora. Stay mobile and dodge partial roadblocks.',
+    reward: 8000,
+    par: 84,
+    start: [-204.6, 208, 0],
+    points: [
+      [-208, 0],
+      [0, 0],
+      [0, -312],
+      [312, -312],
+      [573, -312],
+      [728, -312],
+      [728, -104],
+      [728, 0],
+      [1040, 0],
+    ],
+  },
+  {
+    name: 'Crown Circuit',
+    type: 'Four-car race',
+    grid: true,
+    desc: 'Beat three non-contact rivals around the financial district. Brake before the four corners.',
+    reward: 8500,
+    par: 81,
+    start: [-204.6, 0, 0],
+    points: [
+      [-208, -208],
+      [208, -208],
+      [208, 208],
+      [-208, 208],
+      [-208, 0],
+    ],
+  },
+  {
+    name: 'Air Mail',
+    type: 'Stunt sprint',
+    jump: true,
+    desc: 'Land a 20 m jump over the airport crest and cross the finish before time expires.',
+    reward: 3900,
+    par: 24,
+    start: [522, 3.4, -Math.PI / 2],
+    points: [
+      [626, 0],
+      [728, 0],
+      [820, 0],
+      [1015, 0],
+    ],
+  },
+  {
+    name: 'Lifeline',
+    type: 'Medical dispatch',
+    reward: 6200,
+    par: 56,
+    desc: 'Exit Sora. Turn left for the tunnel or right for the crest. Deliver medical supplies. Hard hits add 3 s.',
+    start: [1115, 156, Math.PI / 2],
+    points: [
+      [1040, 156],
+      [1040, 0],
+      [728, 0],
+      [416, 0],
+      [208, 0],
+      [0, 0],
+    ],
+    alternate: [
+      [1040, 156],
+      [1040, 312],
+      [728, 312],
+      [416, 312],
+      [208, 312],
+      [0, 312],
+    ],
+  },
 ]
 export const stashes = [
   [-312, -312],
@@ -68,6 +174,14 @@ export const stashes = [
   [-104, 104],
   [416, 0],
   [-416, 312],
+  [572, -312],
+  [1040, -150],
+  [728, 145],
+  [886, 312],
+  sample(36),
+  sample(97),
+  sample(158),
+  sample(180),
 ]
 export function clock(t) {
   t = Math.max(0, t)
@@ -79,6 +193,7 @@ export function clock(t) {
 }
 export function navRoute(pos, target) {
   if (!target) return []
+  if (Math.abs(pos.x) > 420 || Math.abs(target[0]) > 420) return streetPath(pos, target)
   const [x, z] = nearestStreet(pos.x, pos.z),
     [a, b] = target,
     path = [[x, z]]
@@ -93,16 +208,35 @@ export function navRoute(pos, target) {
 }
 export function makeRun(index) {
   const mission = events[index]
-  return { index, mission, elapsed: -3, gate: 0, penalty: 0, lock: 0, done: false, won: false }
+  return {
+    index,
+    mission,
+    field: mission.grid ? field() : null,
+    rank: 1,
+    longest: 0,
+    elapsed: -3,
+    gate: 0,
+    penalty: 0,
+    lock: 0,
+    done: false,
+    won: false,
+  }
 }
-export function advance(run, p, dt) {
+export function advance(run, p, dt, rain = 0.9) {
   if (run.done) return
   const old = run.elapsed
   run.elapsed += dt
   run.lock -= dt
   if (run.elapsed < 0) return Math.ceil(-old) !== Math.ceil(-run.elapsed) ? 'tick' : null
   if (old < 0) return 'go'
-  if (run.index === 2 && p.impact > 0.36 && run.lock <= 0) {
+  if (run.field) compete(run, p, dt, rain)
+  run.longest = Math.max(run.longest, p.landed || 0)
+  if (run.mission.alternate && !run.branch && run.gate === 1 && Math.abs(p.pos.z - 156) > 16) {
+    const south = p.pos.z > 156
+    run.branch = south ? 'Tunnel' : 'Crest'
+    if (south) run.mission = { ...run.mission, points: run.mission.alternate }
+  }
+  if ((run.index === 2 || run.mission.alternate) && p.impact > 0.36 && run.lock <= 0) {
     run.penalty += 3
     run.lock = 1.4
     return 'damage'
@@ -112,7 +246,10 @@ export function advance(run, p, dt) {
     run.gate++
     if (run.gate === run.mission.points.length) {
       run.done = true
-      run.won = run.elapsed + run.penalty <= run.mission.par
+      run.won =
+        run.elapsed + run.penalty <= run.mission.par &&
+        (!run.field || !run.field.some((u) => u.finished)) &&
+        (!run.mission.jump || run.longest >= 20)
       return 'finish'
     }
     return 'gate'
@@ -148,7 +285,7 @@ export function course(scene, profile) {
   )
   marker.position.y = 6.1
   gate.add(marker)
-  const signs = ['↑', '↰', '↱', 'FINISH', 'GPS'].map((v, i) =>
+  const signs = ['↑', '↰', '↱', 'FINISH', 'GPS', '↔'].map((v, i) =>
     bitmap(512, 164, (g) => {
       g.fillStyle = '#dfff25'
       g.beginPath()
@@ -200,7 +337,7 @@ export function course(scene, profile) {
         new T.MeshBasicMaterial({ color: 0x51ffdc, wireframe: true }),
       ),
     )
-    r.position.set(x, 1.5, z)
+    r.position.set(x, ground(x, z) + 1.5, z)
     scene.add(r)
     return r
   })
@@ -231,10 +368,10 @@ export function course(scene, profile) {
       prevTime = run.elapsed
     }
     rings.forEach((r, i) => {
-      r.visible = roaming && !profile.found.includes(i)
+      r.visible = roaming && !profile.found.includes(i) && r.position.distanceToSquared(p.pos) < 205 ** 2
       if (!r.visible) return
       r.rotation.y = t * 1.8
-      r.position.y = 1.61 + 0.2 * Math.sin(3 * t)
+      r.position.y = ground(r.position.x, r.position.z) + 1.61 + 0.2 * Math.sin(3 * t)
       if (r.position.distanceTo(p.pos) < 4.6) {
         r.visible = false
         profile.found.push(i)
@@ -253,9 +390,9 @@ export function course(scene, profile) {
     const cross = next ? dx * (next[1] - z) - dz * (next[0] - x) : 0
     const turn = Math.abs(cross) > Math.hypot(dx, dz) * 36 ? Math.sign(cross) : 0
     const sign = run ? (next ? (turn === 0 ? 0 : turn < 0 ? 1 : 2) : 3) : 4
-    gate.position.set(x, 0, z)
+    gate.position.set(x, ground(x, z), z)
     gate.rotation.y = run ? Math.atan2(-dx, -dz) : Math.atan2(p.pos.x - x, p.pos.z - z)
-    marker.material.map = signs[sign]
+    marker.material.map = signs[run?.mission.alternate && run.gate === 0 ? 5 : sign]
     marker.position.y = 6.28 + Math.sin(t * 3) * 0.19
     const distance = Math.round(Math.hypot(x - p.pos.x, z - p.pos.z))
     if (!run) {
@@ -268,7 +405,13 @@ export function course(scene, profile) {
         const cross = vx * (after[1] - corner[1]) - vz * (after[0] - corner[0])
         return {
           goal: corner,
-          sign: cross < 0 ? 1 : 2,
+          sign:
+            Math.abs(cross) <
+            Math.hypot(vx, vz) * Math.hypot(after[1] - corner[1], after[0] - corner[0]) * 0.37
+              ? 0
+              : cross < 0
+                ? 1
+                : 2,
           distance: Math.round(Math.hypot(vx, vz)),
           remaining: distance,
         }

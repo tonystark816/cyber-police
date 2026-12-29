@@ -57,7 +57,7 @@ for (const [index, event] of events.entries())
   test(event.name + ' can be won under engine power in heavy rain', () => {
     sim.reset(...event.start)
     const r = makeRun(index)
-    for (let i = 0; i < 90 * 90 && !r.done; i++) {
+    for (let i = 0; i < 90 * Math.max(90, event.par + 6) && !r.done; i++) {
       if (r.elapsed >= 0) sim.drive(steer(sim.p, r), 0.9)
       advance(r, sim.p, step)
     }

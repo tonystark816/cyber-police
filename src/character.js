@@ -1,11 +1,10 @@
+import { climbingSurface } from './stops.js'
+import { access, ground } from './network.js'
 import * as T from 'three'
 import { V, clamp, damp, grid, tint } from './common.js'
 const surface = (color, metalness = 0.15) =>
   new T.MeshStandardMaterial({ color, metalness, roughness: 0.39 })
-const blocked = (x, z) =>
-  Math.abs(x) > 427 ||
-  Math.abs(z) > 427 ||
-  (Math.abs(grid(x) - x) > 16.1 && Math.abs(grid(z) - z) > 16.1)
+const blocked = (x, z) => !access(x, z, true)
 export function pilot(scene, sim) {
   const root = new T.Group(),
     rig = new T.Group()
@@ -75,6 +74,55 @@ export function pilot(scene, sim) {
     phase = 0,
     stance = 0,
     lock = false
+  // Blend the rendered skeleton between the seat and the live walking pose.
+  // Keep collision and controls responsive, even if the player moves immediately.
+  const startPose = new V()
+  let entering = false
+  function enter() {
+    const p = sim.p
+    const dx = actor.pos.x - p.pos.x,
+      dz = actor.pos.z - p.pos.z
+    p.door = dx * Math.cos(p.yaw) - dz * Math.sin(p.yaw) < 0 ? -1 : 1
+    startPose.copy(actor.pos)
+    entering = true
+    p.doorTime = 1
+  }
+  function transfer() {
+    const p = sim.p
+    if (!p.doorTime || p.tumble) {
+      if (entering) root.visible = false
+      entering = false
+      return
+    }
+    const progress = entering ? p.doorTime : 1 - p.doorTime
+    const u = clamp((progress - 0.09) / 0.76, 0, 1)
+    const f = u * u * (3 - 2 * u)
+    const seat = 1 - f
+    if (!seat && !entering) return
+    const bike = p.model === 2
+    root.visible = progress > 0.1 && (!bike || !entering || progress > 0.42)
+    const side = p.door
+    const dx = Math.cos(p.yaw) * side,
+      dz = -Math.sin(p.yaw) * side
+    const height = bike ? 0.07 : p.model === 1 ? -0.25 : -0.47
+    const width = bike ? 0.22 : 0.59
+    root.position
+      .set(p.pos.x + dx * width, p.pos.y + height, p.pos.z + dz * width)
+      .lerp(entering ? startPose : actor.pos, f)
+    const arc = Math.sin(f * Math.PI)
+    root.position.y += arc * (bike ? 0.18 : 0.07)
+    root.rotation.y = p.yaw - side * arc * 0.85
+    if (entering) rig.position.y = 0
+    torso.rotation.x = -0.45 * seat - 0.27 * arc
+    torso.rotation.y = side * arc * 0.28
+    for (const { s, thigh, shin, arm, elbow } of limbs) {
+      const lead = s === side
+      thigh.rotation.x = seat * 1.25 + arc * (lead ? 0.14 : 0.66)
+      shin.rotation.x = -seat * 1.33 - arc * (lead ? 0.26 : 0.82)
+      arm.rotation.x = 0.89 * seat + arc * (lead ? 1.09 : 0.28) - 0.17
+      elbow.rotation.x = 0.39 + 0.77 * seat
+    }
+  }
   function exit() {
     const { p } = sim
     let s = 1,
@@ -85,14 +133,26 @@ export function pilot(scene, sim) {
       z = p.pos.z - Math.sin(p.yaw) * 1.79 * s
       if (!blocked(x, z)) break
     }
+    if (blocked(x, z) || climbingSurface(x, z) >= 0) {
+      const safe = [-1, 1]
+        .map((dir) => [p.pos.x + Math.sin(p.yaw) * dir * 3, p.pos.z + Math.cos(p.yaw) * dir * 3])
+        .find(([x, z]) => !blocked(x, z) && climbingSurface(x, z) < 0)
+      if (!safe) return false
+      ;[x, z] = safe
+    }
     sim.reset(p.pos.x, p.pos.z, p.yaw)
-    actor.pos.set(x, 0, z)
+    entering = false
+    p.door = s > 0 ? 1 : -1
+    p.doorTime = 1
+    actor.pos.set(x, ground(x, z), z)
     actor.yaw = actor.look = p.yaw
     actor.speed = 0
     root.visible = true
     jump = vy = 0
     root.position.copy(actor.pos)
     root.rotation.y = p.yaw
+    actor.climbing = false
+    return true
   }
   function step(input, yaw, dt, t) {
     const sprint = input.boost && actor.stamina > 0.01 && !input.crouch
@@ -107,20 +167,45 @@ export function pilot(scene, sim) {
       d = actor.speed * dt
     const x = v.x - Math.sin(actor.yaw) * d,
       z = v.z - Math.cos(actor.yaw) * d
+    const ledge = climbingSurface(x, z)
+    if (
+      ledge >= 0 &&
+      climbingSurface(v.x, v.z) < 0 &&
+      input.brake &&
+      !actor.climbing &&
+      actor.stamina > 0.14
+    ) {
+      actor.climbing = true
+      actor.stamina -= 0.14
+    }
     const hit = (x, z) => {
       const dx = sim.p.pos.x - x,
         dz = sim.p.pos.z - z,
         s = Math.sin(sim.p.yaw),
         c = Math.cos(sim.p.yaw)
+      if (climbingSurface(x, z) >= 0 && jump < 1.51) return true
       return blocked(x, z) || (Math.abs(dx * c - dz * s) < 1.29 && Math.abs(dx * s + dz * c) < 2.56)
     }
     if (!hit(x, v.z)) v.x = x
     if (!hit(v.x, z)) v.z = z
-    if (input.brake && !lock && jump <= 0) vy = 5.7
+    if (actor.climbing) {
+      vy = 3.8
+      if (jump >= 1.55) {
+        vy = 0
+        actor.climbing = false
+      }
+    } else if (input.brake && !lock && jump <= 0) vy = 5.7
     lock = input.brake
     vy -= 14 * dt
-    jump = Math.max(0, jump + vy * dt)
-    v.y = jump + (Math.abs(grid(v.x) - v.x) > 13 && Math.abs(grid(v.z) - v.z) > 13 ? 0.214 : 0)
+    const platform = climbingSurface(v.x, v.z) >= 0
+    jump = Math.max(platform ? 1.55 : 0, jump + vy * dt)
+    if ((platform && jump === 1.55) || jump === 0) vy = 0
+    v.y =
+      ground(v.x, v.z) +
+      jump +
+      (Math.abs(v.x) < 429 && Math.abs(grid(v.x) - v.x) > 13 && Math.abs(grid(v.z) - v.z) > 13
+        ? 0.214
+        : 0)
     stance = damp(stance, input.crouch ? 1 : 0, 8, dt)
     root.position.copy(v)
     root.rotation.y = actor.yaw
@@ -131,12 +216,26 @@ export function pilot(scene, sim) {
     torso.rotation.y = Math.cos(phase) * 0.1 * gait
     for (let { s, arm, elbow, thigh, shin } of limbs) {
       const stride = Math.sin(phase) * s * gait
-      thigh.rotation.x = 0.73 * stride + 0.71 * stance + (jump > 0 ? 0.42 * s : 0)
+      thigh.rotation.x = 0.73 * stride + 0.71 * stance + (jump > 0 && !platform ? 0.42 * s : 0)
       shin.rotation.x =
-        -Math.max(0, Math.cos(phase) * s) * gait * 0.94 - 1.31 * stance - (jump > 0 ? 0.41 : 0)
-      arm.rotation.x = -0.75 * stride - 0.17
+        -Math.max(0, Math.cos(phase) * s) * gait * 0.94 -
+        1.31 * stance -
+        (jump > 0 && !platform ? 0.41 : 0)
+      arm.rotation.x = actor.climbing ? 2.43 : -0.75 * stride - 0.17
       elbow.rotation.x = 0.37 + gait * 0.73
     }
   }
-  return { actor, exit, step, show: () => (root.visible = true), hide: () => (root.visible = false) }
+  return {
+    coat,
+    actor,
+    enter,
+    transfer,
+    exit,
+    step,
+    show: () => (root.visible = true),
+    hide: () => {
+      root.visible = false
+      entering = false
+    },
+  }
 }

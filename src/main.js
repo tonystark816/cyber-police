@@ -1,15 +1,23 @@
 import './style.css'
+import { raceCars } from './gridrace.js'
+import { skids } from './skids.js'
+import { lockers } from './stops.js'
+import { cockpit } from './cockpit.js'
+import { district } from './network.js'
+import { atService, models, properties, purchase, setup, unlock } from './catalog.js'
+import { dispatch } from './dispatch.js'
+import { responders } from './responders.js'
 import { renderEngine } from './render.js'
 import { V } from './common.js'
 import { physics, step, safeReset, start } from './physics.js'
 import { rig } from './camera.js'
 import { Sound } from './audio.js'
-import { wheelEffects } from './effects.js'
+import { sparks, wheelEffects } from './effects.js'
 import { buildCar } from './vehicle.js'
 import { pilot } from './character.js'
 import { traffic } from './traffic.js'
 import { climate } from './weather.js'
-import { settings, profile, save, persist, colors } from './storage.js'
+import { switchDriver, settings, profile, save, persist, colors } from './storage.js'
 import { course, makeRun, restartPoint, advance } from './missions.js'
 import { interfaceLayer } from './ui.js'
 import { bindInputs } from './input.js'
@@ -21,7 +29,7 @@ async function progress(n, msg) {
   await new Promise(requestAnimationFrame)
 }
 async function boot() {
-  await progress(14, 'LOADING KAIRO CITY')
+  await progress(14, 'LOADING KABUL CITY')
   const [engine, sim] = await Promise.all([
     renderEngine($('world'), settings),
     physics(),
@@ -34,12 +42,17 @@ async function boot() {
   const car = buildCar(scene),
     walker = pilot(scene, sim),
     cam = rig(camera)
+  const gridCars = raceCars(scene)
+  const tracks = skids(scene)
+  const supplies = lockers(scene)
+  const interior = cockpit(camera, scene, car.enamel)
+  const debris = sparks(scene)
   const spray = wheelEffects(scene, car.group)
   const flow = traffic(scene, sim),
     track = course(scene, profile)
   const sound = new Sound(settings),
     weather = climate(scene, sound)
-  const stand = { ...p, pos: new V(start[0], 0, start[1]), yaw: 0 }
+  const stand = { ...p, ride: null, pos: new V(start[0], 0, start[1]), yaw: 0 }
   const state = {
     screen: 'menu',
     walk: false,
@@ -55,7 +68,10 @@ async function boot() {
       () => ['play', 'photo'].includes(state.screen),
       () => state.screen,
     )
+  const police = dispatch(sim),
+    lights = responders(scene, p.patrol, flow.geo)
   const stack = []
+  let clock = 22
   let snap = true,
     photo = false,
     acc = 0,
@@ -68,8 +84,13 @@ async function boot() {
     rain = 0.77
   const tuning = () => {
     car.enamel.color.set(colors[profile.paint])
-    p.power = 1 + profile.engine * 0.102
-    p.grip = 1 + profile.tires * 0.12
+    walker.coat.color.set(colors[profile.outfit])
+    car.choose(profile.model, colors[profile.outfit])
+    setup(p, profile)
+    stand.dents = p.dents = profile.dents[p.model]
+    stand.model = p.model
+    stand.damage = p.damage
+    sim.size(p.model === 2)
   }
   tuning()
   function show(name, remember = true) {
@@ -86,6 +107,7 @@ async function boot() {
       if (state.screen === 'result') begin('menu')
       return
     }
+    if (state.screen === 'dealer') tuning()
     state.screen = stack.pop()
     controls.clear()
     controls.cancel()
@@ -93,17 +115,27 @@ async function boot() {
     ui.redraw()
   }
   function leaveFoot() {
+    p.parked = false
     state.walk = false
     walker.hide()
     cam.reset()
   }
   function writeSlot(loud = false) {
-    if (state.run) return
+    if (p.tumble) {
+      if (loud) ui.notify('Recover before saving')
+      return
+    }
+    if (state.run || p.patrol.level) {
+      if (loud) ui.notify('Lose the patrol to save')
+      return
+    }
     profile.slot = [p.pos.x, p.pos.z, p.yaw]
+    if (loud) profile.manual = [...profile.slot]
     const ok = persist()
     if (loud) ui.notify(ok ? 'Drive saved' : 'Storage unavailable in this browser')
   }
   function begin(screen, at = start) {
+    police.clear()
     leaveFoot()
     state.wp = null
     state.run = null
@@ -116,18 +148,23 @@ async function boot() {
     begin('play')
     state.run = makeRun(n)
     sim.reset(...state.run.mission.start)
+    if (state.run.mission.pursuit) police.start(2)
     flow.update(0, t, true)
     ui.redraw()
     sound.beep(570)
   }
   function finish() {
+    police.clear()
     const { run } = state
     state.payout = run.won ? run.mission.reward : 350
     profile.credits += state.payout
     profile.xp += run.won ? 600 : 150
-    if (run.won) profile.wins++
+    if (run.won) {
+      profile.wins++
+      if (!profile.cleared.includes(run.index)) profile.cleared.push(run.index)
+    }
     const time = run.elapsed + run.penalty
-    if (run.gate === run.mission.points.length)
+    if (run.gate === run.mission.points.length && (!run.mission.jump || run.longest >= 20))
       profile.best[run.index] = Math.min(profile.best[run.index] || Infinity, time)
     persist()
     show('result', false)
@@ -137,6 +174,98 @@ async function boot() {
     const screen = state.screen
     const [id, n] = key.split('-')
     if (id !== 'option' && id !== 'bind') sound.start()
+    if (p.tumble && ['ride', 'garage', 'pit'].includes(id)) {
+      ui.notify('Recover the vehicle first')
+      return
+    }
+    if (p.patrol.level && !state.run && ['ride', 'events', 'garage', 'manual'].includes(id)) {
+      ui.notify('Lose the patrol first')
+      return
+    }
+    const i = Number(n)
+    if (id === 'drivers' && screen === 'menu') {
+      show('drivers')
+      return
+    }
+    if (id === 'selectDriver' && screen === 'drivers') {
+      if (switchDriver(i, $('driver' + i).value)) {
+        tuning()
+        begin('menu')
+        ui.notify(profile.driverName + '  /  Active')
+      } else ui.notify('Could not save profile in this browser')
+      return
+    }
+    if (id === 'dealer' || id === 'career' || id === 'estate') {
+      if (state.run || p.patrol.level) return
+      state.preview = profile.model
+      show(id)
+      return
+    }
+    if (id === 'manual' && profile.manual) {
+      begin('play', profile.manual)
+      ui.notify('Manual drive loaded')
+      return
+    }
+    if (id === 'preview') {
+      state.preview = i
+      car.choose(i, colors[profile.outfit])
+      stand.model = i
+      stand.dents = profile.dents[i]
+      stand.damage = profile.damage[i]
+      ui.redraw()
+      return
+    }
+    if (id === 'acquire') {
+      if (purchase(profile, 'owned', i)) {
+        tuning()
+        persist()
+        sound.beep(825)
+        back()
+      }
+      return
+    }
+    if (id === 'house') {
+      if (!purchase(profile, 'homes', i)) return
+      persist()
+      ui.redraw()
+      sound.beep(830)
+      return
+    }
+    if (id === 'travel' && profile.homes.includes(i) && !p.patrol.level && !state.run) {
+      begin('play', properties[i].at)
+      profile.health = 1
+      profile.damage[profile.model] = 0
+      profile.dents[profile.model].fill(0)
+      tuning()
+      writeSlot()
+      ui.notify(properties[i].name + '  /  Vehicle serviced')
+      return
+    }
+    if (id === 'outfit') {
+      profile.outfit = i
+      tuning()
+      persist()
+      ui.redraw()
+      return
+    }
+    if (id === 'supply' || id === 'heal' || id === 'service') {
+      const price = id === 'supply' ? 175 : id === 'service' ? Math.ceil(p.damage * 800) : 0
+      if (profile.credits < price) return
+      if (id === 'supply' && profile.kits < 5) profile.kits++
+      else if (id === 'heal' && profile.kits > 0 && profile.health < 1) {
+        profile.kits--
+        profile.health = 1
+      } else if (id === 'service') {
+        profile.damage[profile.model] = 0
+        profile.dents[profile.model].fill(0)
+      } else return
+      profile.credits -= price
+      tuning()
+      persist()
+      ui.redraw()
+      sound.beep(890)
+      return
+    }
     if (id === 'accept') {
       if (screen === 'menu') action('events')
       else if (screen === 'events') launch(0)
@@ -192,7 +321,9 @@ async function boot() {
       }
       show(id)
     } else if (id === 'option') {
-      if (['quality', 'height', 'adaptive'].includes(arg)) engine.resize()
+      if (['quality', 'height', 'adaptive', 'reflection', 'detail', 'renderScale'].includes(arg))
+        engine.resize()
+      if (arg === 'quality') ui.redraw()
       save('settings', settings)
       if (!settings.stats) ui.stats('')
     } else if (id === 'bind') controls.bind(n)
@@ -220,6 +351,17 @@ async function boot() {
       back()
       if (state.screen === 'play') ui.notify(state.wp ? 'GPS route set' : 'Route cleared')
     } else if (screen === 'play') {
+      if (id === 'pit' && atService(state)) {
+        profile.damage[p.model] = 0
+        profile.dents[p.model].fill(0)
+        p.boost = 1
+        if (profile.homes.includes(1)) profile.health = 1
+        tuning()
+        persist()
+        sound.beep(830)
+        ui.notify('Sora service  /  Vehicle ready')
+        return
+      }
       if (id === 'ride') {
         if (state.run) {
           ui.notify('Stay in the car during events')
@@ -227,17 +369,22 @@ async function boot() {
         }
         if (state.walk) {
           if (walker.actor.pos.distanceTo(p.pos) > 4.4) {
-            ui.notify('Move closer to your Vesper')
+            ui.notify('Move closer to your ' + models[p.model].name)
             return
           }
           leaveFoot()
+          walker.enter()
         } else {
           if (Math.abs(p.speed) > 3) {
             ui.notify('Stop the car to exit')
             return
           }
           const charge = p.boost
-          walker.exit()
+          if (!walker.exit()) {
+            ui.notify('Move to an open space to exit')
+            return
+          }
+          p.parked = true
           p.boost = charge
           cam.reset()
           state.walk = true
@@ -248,6 +395,11 @@ async function boot() {
       if (id === 'light') {
         p.lights = !p.lights
         ui.notify('Headlights ' + (p.lights ? 'on' : 'off'))
+      }
+      if ((id === 'leftSignal' || id === 'rightSignal') && !state.walk) {
+        const sign = id === 'leftSignal' ? 1 : -1
+        p.signal = p.signal === sign ? 0 : sign
+        ui.notify(p.signal ? (sign === 1 ? 'Left signal' : 'Right signal') : 'Signals off')
       }
       if (id === 'cam' && !state.walk) {
         ui.notify(cam.cycle())
@@ -265,7 +417,9 @@ async function boot() {
     }
   }
   function updateRace(dt) {
-    const event = advance(state.run, p, dt)
+    const priorRoute = state.run.branch
+    const event = advance(state.run, p, dt, rain)
+    if (!priorRoute && state.run.branch) ui.notify(state.run.branch + ' route  /  Dispatch assigned')
     if (event === 'gate') sound.beep(930, 0.23)
     if (event === 'go' || event === 'tick') sound.beep(event === 'go' ? 1090 : 570, 0.22)
     if (event === 'damage') ui.notify('Cargo hit   +3 s')
@@ -280,12 +434,17 @@ async function boot() {
       const url = URL.createObjectURL(blob),
         link = document.createElement('a')
       link.href = url
-      link.download = 'Neon-Reign-' + Date.now() + '.png'
+      link.download = 'Cyber-Police-' + Date.now() + '.png'
       link.click()
       setTimeout(() => URL.revokeObjectURL(url), 30000)
     })
   }
   function frame(now) {
+    const frozen = !['play', 'photo', 'garage', 'menu', 'dealer'].includes(state.screen)
+    if (frozen && !snap && now - prior < 1000 / 18) {
+      requestAnimationFrame(frame)
+      return
+    }
     const delta = Math.max(0, (now - prior) * 0.001),
       dt = Math.min(0.1, delta)
     prior = now
@@ -293,11 +452,12 @@ async function boot() {
     const input = controls.sample(dt)
     const { screen, run } = state,
       active = screen === 'play',
-      showroom = screen === 'menu' || screen === 'garage'
+      showroom = screen === 'menu' || screen === 'garage' || screen === 'dealer'
     if (active || (showroom && !run)) {
       t += dt
+      if (active) clock = (clock + dt / 30) % 24
       rain = weather(dt, t, settings.rain)
-      flow.people(p.pos, t)
+      flow.people(showroom ? stand.pos : state.driver().pos, t, !!run)
     }
     if (active) {
       if (!run) {
@@ -309,24 +469,88 @@ async function boot() {
       }
       acc += dt
       while (acc >= step && state.screen === 'play') {
-        flow.update(step, t, !!run)
+        flow.update(step, t, !!run, false, state.driver().pos, acc < 2 * step)
+        if (!state.walk && (!run || (run.mission.pursuit && run.elapsed >= 0))) {
+          const outcome = police.step(step, !!run)
+          if (outcome === 'escaped') {
+            profile.credits += 500
+            profile.xp += 200
+            profile.escapes = (profile.escapes || 0) + 1
+            persist()
+            ui.notify('Escaped  /  +500 CR  +200 XP')
+            sound.beep(990, 0.5)
+          } else if (outcome === 'wanted') ui.notify('Patrol alerted  /  Open a gap for 6 s')
+          else if (outcome === 'caught') {
+            if (run) {
+              run.done = run.caught = true
+              finish()
+              break
+            }
+            const fine = Math.min(400, profile.credits)
+            profile.credits -= fine
+            persist()
+            sim.reset(...safeReset(p))
+            snap = true
+            ui.notify('Stopped by patrol  /  −' + fine + ' CR')
+          }
+        }
         if (state.walk) {
           walker.step(input, cam.yaw, step, t)
           sim.world.step()
           sim.car.setLinvel({ x: 0, y: 0, z: 0 }, true)
           sim.car.setTranslation({ x: p.pos.x, y: 0.52, z: p.pos.z }, true)
         } else if (!run || run.elapsed >= 0) sim.drive(input, rain)
+        if (!state.walk && (!run || run.elapsed >= 0) && p.hit) {
+          debris.burst(p)
+          p.dents[p.contact] = Math.min(1, p.dents[p.contact] + p.hit * 0.58 * p.armor)
+          p.damage = profile.damage[p.model] = Math.min(1, p.damage + p.hit * 0.13 * p.armor)
+          stand.damage = p.damage
+          if (!run) {
+            profile.health = Math.max(0, profile.health - 0.18 * p.hit * p.armor)
+            if (profile.health === 0) {
+              begin('play', properties[profile.homes[0]]?.at || start)
+              profile.health = 1
+              const bill = Math.min(300, profile.credits)
+              profile.credits -= bill
+              ui.notify('Recovered  /  −' + bill + ' CR')
+              persist()
+              break
+            }
+          }
+          p.hit = 0
+        }
+        if (p.landed >= 5 && !state.walk) {
+          sound.beep(68, 0.25, 0.25)
+          if (!run || run.mission.jump) ui.notify('Landed  /  ' + Math.floor(p.landed) + ' m')
+          if (!run && p.landed > profile.jumpBest) {
+            profile.jumpBest = p.landed
+            persist()
+          }
+        }
         if (run) updateRace(step)
         acc -= step
       }
     } else if (screen === 'menu') {
-      flow.update(0, t, false)
+      flow.update(0, t, false, false, stand.pos)
     }
     const driver = state.driver(),
       visual = showroom ? stand : p
     if (showroom) walker.hide()
     else if (state.walk) walker.show()
+    gridCars(run, p, t, active ? dt : 0)
     car.update(visual, active ? dt : 0, t)
+    if (!showroom) walker.transfer()
+    supplies(driver, t, !run && !showroom, () => {
+      if (!active || profile.kits >= 5) return false
+      profile.kits++
+      persist()
+      ui.notify('Medkit collected  /  ' + profile.kits + ' of 5')
+      sound.beep(810, 0.32)
+      return true
+    })
+    tracks(visual, t, showroom)
+    lights(p, t, showroom)
+    debris.update(active ? dt : 0, showroom)
     spray(visual, active ? dt : 0, rain, showroom)
     const guide = track.update(
       showroom ? null : run,
@@ -342,6 +566,21 @@ async function boot() {
         ui.notify('Cache found   +850 CR   +250 XP')
       },
     )
+    if (active && !run) {
+      const zone = district(driver.pos.x, driver.pos.z)
+      if (!profile.visited.includes(zone)) {
+        profile.visited.push(zone)
+        persist()
+      }
+    }
+    if (active || screen === 'result' || screen === 'estate') {
+      const awards = unlock(profile)
+      if (awards.length) {
+        persist()
+        ui.notify(awards.join(' + ') + '  /  +' + awards.length * 300 + ' XP')
+        sound.beep(1280, 0.52)
+      }
+    }
     if (!run && guide?.remaining < 10 && active) {
       state.wp = null
       ui.notify('Destination reached')
@@ -354,9 +593,22 @@ async function boot() {
       showroom ? 'menu' : screen === 'photo' ? 'photo' : 'play',
       snap,
     )
+    const inside = cam.mode === 4 && !p.tumble && !showroom && !state.walk && screen !== 'photo'
+    car.group.visible = !inside
+    interior(p, inside, t)
     snap = false
     sound.update(driver, active && (!run || run.elapsed >= 0), rain, flow.passing(driver))
-    engine.draw(visual, t, rain)
+    state.hour = settings.hour < 0 ? clock : settings.hour
+    engine.draw(
+      visual,
+      t,
+      rain,
+      state.hour,
+      weather.flash,
+      showroom ? stand : driver,
+      screen === 'photo',
+      car.group,
+    )
     if (photo) {
       photoSave()
       photo = false
